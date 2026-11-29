@@ -1,0 +1,6 @@
+venv/
+__pycache__/
+.pytest_cache/
+*.joblib
+*.log
+model_pipeline_ancien.py
