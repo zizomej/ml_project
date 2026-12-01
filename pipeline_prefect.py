@@ -1,7 +1,7 @@
 """
 pipeline_prefect.py
 ===================
-Atelier 3 - Création d'un pipeline avec Prefect (MLOps, ESPRIT)
+Ateliers 3 et 4 - Pipeline Prefect (MLOps, ESPRIT)
 
 Lancement :
     python pipeline_prefect.py --flow all
@@ -9,6 +9,7 @@ Lancement :
     python pipeline_prefect.py --flow evaluate
     python pipeline_prefect.py --flow code
     python pipeline_prefect.py --flow predict
+    python pipeline_prefect.py --flow api          (Atelier 4 : lance FastAPI)
 
 Optimisations :
     - formatage / qualité / sécurité ciblent UNIQUEMENT les fichiers du projet ;
@@ -17,7 +18,8 @@ Optimisations :
     - prepare-data en cache (relancé seulement si le CSV ou model_pipeline.py change) ;
     - les tasks appellent directement les fonctions de main.py ;
     - retries sur les tasks réseau (git, pip) ;
-    - le flow échoue si l'accuracy < seuil.
+    - le flow échoue si l'accuracy < seuil ;
+    - start-api ne relance pas l'API si elle tourne déjà.
 """
 
 import argparse
@@ -26,6 +28,8 @@ import hashlib
 # Bandit : subprocess utilisé avec des commandes fixes, sans shell
 import subprocess  # nosec B404
 import sys
+import time
+import urllib.request
 from datetime import timedelta
 from pathlib import Path
 
@@ -49,9 +53,14 @@ MODEL_PATH = str(PROJECT_DIR / "classifier.joblib")
 REQUIREMENTS = PROJECT_DIR / "requirements.txt"
 
 # Optimisation : seuls les fichiers du projet sont analysés
-CODE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py"]
+CODE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py", "app.py"]
 TEST_DIR = "tests"
 MIN_ACCURACY = 0.80
+
+# Atelier 4 : API FastAPI
+API_HOST = "0.0.0.0"  # nosec B104
+API_PORT = 8000
+API_URL = f"http://127.0.0.1:{API_PORT}"
 
 
 # --------------------------------------------------------------------------
@@ -89,6 +98,15 @@ def _deps_cache_key(context, parameters):
 def _data_cache_key(context, parameters):
     """Le cache des données est invalidé si le CSV ou le prétraitement change."""
     return "data-" + _file_hash(parameters["data_path"], PROJECT_DIR / "model_pipeline.py")
+
+
+def _api_is_up():
+    """Renvoyer True si l'API répond sur /health."""
+    try:
+        with urllib.request.urlopen(f"{API_URL}/health", timeout=2) as resp:  # nosec B310
+            return resp.status == 200
+    except OSError:
+        return False
 
 
 # --------------------------------------------------------------------------
@@ -144,7 +162,7 @@ def unit_tests():
 
 
 # --------------------------------------------------------------------------
-# Tasks : données et modèle (appellent les fonctions de main.py)
+# Tasks : données, modèle et API (appellent les fonctions de main.py)
 # --------------------------------------------------------------------------
 @task(name="prepare-data", cache_key_fn=_data_cache_key, cache_expiration=timedelta(days=1))
 def prepare_data_task(data_path=DATA_PATH):
@@ -189,6 +207,27 @@ def evaluate_model_task(artifact, data, min_accuracy=MIN_ACCURACY):
 def predict_task(artifact):
     """Prédire pour le client exemple."""
     return run_predict(artifact)
+
+
+@task(name="start-api")
+def start_api():
+    """Démarrer l'API FastAPI (uvicorn) en arrière-plan et attendre qu'elle réponde."""
+    logger = get_run_logger()
+    if _api_is_up():
+        logger.info("API déjà démarrée : %s/docs", API_URL)
+        return API_URL
+    cmd = [PYTHON, "-m", "uvicorn", "app:app", "--host", API_HOST, "--port", str(API_PORT)]
+    logger.info("$ %s", " ".join(cmd))
+    with open(PROJECT_DIR / "uvicorn.log", "a", encoding="utf-8") as log_file:
+        subprocess.Popen(  # nosec B603
+            cmd, cwd=PROJECT_DIR, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True
+        )
+    for _ in range(30):
+        if _api_is_up():
+            logger.info("API démarrée : %s/docs (logs : uvicorn.log)", API_URL)
+            return API_URL
+        time.sleep(1)
+    raise RuntimeError("L'API n'a pas démarré en 30 s : voir uvicorn.log")
 
 
 # --------------------------------------------------------------------------
@@ -242,6 +281,13 @@ def flow_all(data_path=DATA_PATH, model_path=MODEL_PATH):
     predict_task(artifact)
 
 
+@flow(name="api", log_prints=True)
+def flow_api(model_path=MODEL_PATH):
+    """Vérifier que le modèle existe -> lancer l'API FastAPI."""
+    load_model_task(model_path)
+    return start_api()
+
+
 FLOWS = {
     "all": flow_all,
     "code": flow_code,
@@ -249,6 +295,7 @@ FLOWS = {
     "entrainement": flow_train,
     "evaluate": flow_evaluate,
     "predict": flow_predict,
+    "api": flow_api,
 }
 
 

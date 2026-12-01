@@ -130,7 +130,10 @@ def predict(artifact, client):
     Prédire si un client va quitter la banque (1) ou non (0).
 
     Args:
+
+
         artifact (dict): résultat de load_model().
+
         client (dict): valeurs brutes du client (Gender en texte : "Male"/"Female").
 
     Returns:
@@ -141,3 +144,21 @@ def predict(artifact, client):
     row = row[artifact["feature_names"]]
     row_scaled = artifact["scaler"].transform(row)
     return int(artifact["model"].predict(row_scaled)[0])
+
+
+def predict_proba(artifact, client):
+    """
+    Probabilité que le client quitte la banque (classe 1).
+
+    Args:
+        artifact (dict): résultat de load_model().
+        client (dict): valeurs brutes du client (Gender en texte : "Male"/"Female").
+
+    Returns:
+        float: probabilité entre 0 et 1.
+    """
+    row = pd.DataFrame([client])
+    row["Gender"] = artifact["encoder"].transform(row["Gender"])
+    row = row[artifact["feature_names"]]
+    row_scaled = artifact["scaler"].transform(row)
+    return float(artifact["model"].predict_proba(row_scaled)[0][1])
