@@ -288,6 +288,93 @@ def flow_api(model_path=MODEL_PATH):
     return start_api()
 
 
+# --------------------------------------------------------------------------
+# Atelier 6 : Docker (CD) - construction, publication et lancement de l'image
+# --------------------------------------------------------------------------
+DOCKER_USER = "azizdocker2026"
+DOCKER_IMAGE = "medaziz_mejri_4ds4_mlops"
+DOCKER_REPO = f"{DOCKER_USER}/{DOCKER_IMAGE}"
+CONTAINER_NAME = "churn-api"
+
+
+def _image_tag():
+    """Tag de version = hash court du commit Git (sinon 'v1')."""
+    result = subprocess.run(  # nosec B603 B607
+        ["git", "rev-parse", "--short", "HEAD"],
+        cwd=PROJECT_DIR,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.stdout.strip() if result.returncode == 0 else "v1"
+
+
+@task(name="docker-build")
+def docker_build():
+    """Construire l'image Docker avec un tag de version et le tag latest."""
+    tag = _image_tag()
+    _run(
+        [
+            "docker",
+            "build",
+            "-t",
+            DOCKER_IMAGE,
+            "-t",
+            f"{DOCKER_REPO}:{tag}",
+            "-t",
+            f"{DOCKER_REPO}:latest",
+            ".",
+        ]
+    )
+    return tag
+
+
+@task(name="docker-push", retries=3, retry_delay_seconds=30)
+def docker_push(tag):
+    """Publier l'image sur Docker Hub (retries : connexion lente)."""
+    _run(["docker", "push", f"{DOCKER_REPO}:{tag}"])
+    _run(["docker", "push", f"{DOCKER_REPO}:latest"])
+    return f"https://hub.docker.com/r/{DOCKER_REPO}/tags"
+
+
+@task(name="docker-run")
+def docker_run(tag):
+    """(Re)lancer le conteneur de l'API et attendre qu'il réponde."""
+    logger = get_run_logger()
+    # Supprimer l'ancien conteneur s'il existe (pas d'erreur s'il n'existe pas)
+    subprocess.run(  # nosec B603 B607
+        ["docker", "rm", "-f", CONTAINER_NAME], capture_output=True, check=False
+    )
+    _run(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            CONTAINER_NAME,
+            "-p",
+            f"{API_PORT}:8000",
+            f"{DOCKER_REPO}:{tag}",
+        ]
+    )
+    for _ in range(30):
+        if _api_is_up():
+            logger.info("Conteneur %s prêt : %s/docs", CONTAINER_NAME, API_URL)
+            return API_URL
+        time.sleep(1)
+    raise RuntimeError(f"Le conteneur ne répond pas : docker logs {CONTAINER_NAME}")
+
+
+@flow(name="cd", log_prints=True)
+def flow_cd(push=True):
+    """CD : tests -> build de l'image -> push Docker Hub -> lancement du conteneur."""
+    unit_tests()  # on ne publie jamais une image dont les tests échouent
+    tag = docker_build()
+    if push:
+        docker_push(tag)
+    return docker_run(tag)
+
+
 FLOWS = {
     "all": flow_all,
     "code": flow_code,
@@ -296,6 +383,7 @@ FLOWS = {
     "evaluate": flow_evaluate,
     "predict": flow_predict,
     "api": flow_api,
+    "cd": flow_cd,
 }
 
 
