@@ -14,3 +14,7 @@ test_environment.py
 requirements.txt
 Dockerfile
 .dockerignore
+mlflow/
+ui/
+mlflow_tracking.py
+docker-compose.yml

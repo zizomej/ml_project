@@ -1,0 +1,32 @@
+# Atelier 6 - Excellence : API FastAPI + interface web + serveur MLflow
+services:
+  api:
+    image: azizdocker2026/medaziz_mejri_4ds4_mlops:latest
+    container_name: churn-api
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  ui:
+    build: ./ui
+    image: azizdocker2026/medaziz_mejri_4ds4_mlops_ui:latest
+    container_name: churn-ui
+    ports:
+      - "8080:80"
+    depends_on:
+      api:
+        condition: service_healthy   # l'interface attend que l'API soit prête
+    restart: unless-stopped
+
+  mlflow:
+    build: ./mlflow
+    image: azizdocker2026/medaziz_mejri_4ds4_mlops_mlflow:latest
+    container_name: churn-mlflow
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow-data:/mlflow          # métriques et modèles conservés entre les redémarrages
+    restart: unless-stopped
+
+volumes:
+  mlflow-data:

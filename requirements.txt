@@ -10,3 +10,5 @@ pytest
 fastapi
 uvicorn
 httpx
+mlflow-skinny==3.18.0
+skops
