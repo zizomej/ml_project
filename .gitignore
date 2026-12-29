@@ -7,3 +7,9 @@ model_pipeline_ancien.py
 uvicorn.log
 pipeline_prefect_atelier3.py
 pipeline_prefect_atelier4.py
+mlflow.db
+mlruns/
+mlartifacts/
+mlflow.log
+server.log
+pipeline_prefect_backup5.py

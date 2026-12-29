@@ -252,6 +252,7 @@ def flow_train(data_path=DATA_PATH, model_path=MODEL_PATH):
     data = prepare_data_task(data_path)
     model = train_model_task(data)
     save_model_task(model, data, model_path)
+    log_mlflow_task(model, data, model_path)
 
 
 @flow(name="evaluate", log_prints=True)
@@ -276,6 +277,7 @@ def flow_all(data_path=DATA_PATH, model_path=MODEL_PATH):
     data = prepare_data_task(data_path)
     model = train_model_task(data)
     save_model_task(model, data, model_path)
+    log_mlflow_task(model, data, model_path)
     artifact = load_model_task(model_path)
     evaluate_model_task(artifact, data)
     predict_task(artifact)
@@ -375,7 +377,94 @@ def flow_cd(push=True):
     return docker_run(tag)
 
 
+# --------------------------------------------------------------------------
+# Atelier 5 : MLflow (suivi des expériences + interface automatisée)
+# --------------------------------------------------------------------------
+MLFLOW_PORT = 5000
+MLFLOW_URL = f"http://127.0.0.1:{MLFLOW_PORT}"
+
+
+def _mlflow_is_up():
+    """Vérifier que l'interface MLflow répond sur /health."""
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"{MLFLOW_URL}/health", timeout=2) as resp:  # nosec B310
+            return resp.status == 200
+    except OSError:
+        return False
+
+
+@task(name="log-mlflow")
+def log_mlflow_task(model, data, model_path=MODEL_PATH):
+    """Enregistrer paramètres, métriques, artefact et modèle dans MLflow."""
+    from model_pipeline import log_mlflow_run
+
+    logger = get_run_logger()
+    if not _mlflow_is_up():
+        logger.warning("MLflow UI arrêtée : lancez 'python pipeline_prefect.py --flow mlflow'")
+        return None
+    x_test, y_test = data["x_test"], data["y_test"]
+    params = {
+        "model": type(model).__name__,
+        "n_estimators": model.n_estimators,
+        "random_state": model.random_state,
+        "n_features": x_test.shape[1],
+    }
+    run_id, metrics = log_mlflow_run(
+        model,
+        x_test,
+        y_test,
+        params,
+        artifacts=[model_path],
+        run_name=f"rf-{model.n_estimators}",
+    )
+    logger.info("Run MLflow %s : accuracy %.4f", run_id, metrics["accuracy"])
+    return run_id
+
+
+@task(name="start-mlflow-ui")
+def start_mlflow_ui():
+    """Démarrer l'interface MLflow (backend SQLite) si elle n'est pas déjà lancée."""
+    import time
+
+    logger = get_run_logger()
+    if _mlflow_is_up():
+        logger.info("MLflow UI déjà démarrée : %s", MLFLOW_URL)
+        return MLFLOW_URL
+    mlflow_bin = str(Path(PYTHON).parent / "mlflow")
+    cmd = [
+        mlflow_bin,
+        "ui",
+        "--backend-store-uri",
+        "sqlite:///mlflow.db",
+        "--host",
+        API_HOST,
+        "--port",
+        str(MLFLOW_PORT),
+    ]
+    with open(PROJECT_DIR / "mlflow.log", "a") as log:
+        subprocess.Popen(  # nosec B603
+            cmd, cwd=PROJECT_DIR, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+        )
+    for _ in range(90):
+        if _mlflow_is_up():
+            logger.info("MLflow UI démarrée : %s", MLFLOW_URL)
+            return MLFLOW_URL
+        time.sleep(1)
+    raise RuntimeError("MLflow UI n'a pas démarré (voir mlflow.log)")
+
+
+@flow(name="mlflow", log_prints=True)
+def flow_mlflow():
+    """Commande automatisée : lancer l'interface MLflow."""
+    url = start_mlflow_ui()
+    print(f"Interface MLflow : {url}")
+    return url
+
+
 FLOWS = {
+    "mlflow": flow_mlflow,
     "all": flow_all,
     "code": flow_code,
     "train": flow_train,
@@ -385,7 +474,6 @@ FLOWS = {
     "api": flow_api,
     "cd": flow_cd,
 }
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Pipeline Prefect - Customer Churn")

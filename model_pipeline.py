@@ -162,3 +162,67 @@ def predict_proba(artifact, client):
     row = row[artifact["feature_names"]]
     row_scaled = artifact["scaler"].transform(row)
     return float(artifact["model"].predict_proba(row_scaled)[0][1])
+
+
+# --------------------------------------------------------------------------
+# Atelier 5 : suivi des expériences avec MLflow
+# --------------------------------------------------------------------------
+MLFLOW_EXPERIMENT = "customer-churn"
+MLFLOW_MODEL_NAME = "churn-random-forest"
+
+
+def log_mlflow_run(model, x_test, y_test, params, artifacts=(), run_name=None):
+    """
+    Enregistrer une exécution dans MLflow : paramètres, métriques, artefacts et modèle.
+
+    Args:
+        model: modèle entraîné.
+        x_test, y_test: jeu de test pour calculer les métriques.
+        params (dict): hyperparamètres à enregistrer.
+        artifacts (list): chemins de fichiers à enregistrer comme artefacts.
+        run_name (str): nom du run dans l'interface MLflow.
+
+    Returns:
+        tuple: (run_id, dictionnaire des métriques)
+    """
+    # Imports locaux : l'image Docker de l'API n'a pas besoin de MLflow
+    import os
+
+    import mlflow
+    import mlflow.sklearn
+    from sklearn.metrics import f1_score, precision_score, recall_score, roc_auc_score
+
+    mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000"))
+    mlflow.set_experiment(MLFLOW_EXPERIMENT)
+
+    y_pred = model.predict(x_test)
+    y_proba = model.predict_proba(x_test)[:, 1]
+    metrics = {
+        "accuracy": accuracy_score(y_test, y_pred),
+        "precision": precision_score(y_test, y_pred),
+        "recall": recall_score(y_test, y_pred),
+        "f1": f1_score(y_test, y_pred),
+        "roc_auc": roc_auc_score(y_test, y_proba),
+    }
+
+    with mlflow.start_run(run_name=run_name) as run:
+        # 1) Hyperparamètres
+        for name, value in params.items():
+            mlflow.log_param(name, value)
+        # 2) Métriques
+        for name, value in metrics.items():
+            mlflow.log_metric(name, value)
+        # 3) Artefacts : rapport de classification + fichiers demandés
+        mlflow.log_text(classification_report(y_test, y_pred), "classification_report.txt")
+        for path in artifacts:
+            mlflow.log_artifact(path)
+        # 4) Modèle (versionné dans le Model Registry)
+        mlflow.sklearn.log_model(
+            model,
+            name="model",
+            input_example=x_test[:2],
+            registered_model_name=MLFLOW_MODEL_NAME,
+            skops_trusted_types=["sklearn.tree._tree.Tree"],
+        )
+        print(f"Run MLflow enregistré : {run.info.run_id}")
+    return run.info.run_id, metrics
